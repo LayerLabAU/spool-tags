@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+dist/
+docs/raw/
+*.bak
+*.log
+spool_tags.json
+PUBLISHING.md
+web/
