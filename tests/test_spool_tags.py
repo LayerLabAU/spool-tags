@@ -134,6 +134,24 @@ def test_brand_with_spaces_and_nasty_characters():
     assert (ch, d["brand"], d["subtype"], d["min_temp"], d["bed_min_temp"]) == (1, "Siraya Tech M112 x", "Air", 270, 40), d
 
 
+def test_hueforge_td_reaches_the_tag_and_comes_back():
+    spool = {"type": "PLA", "colour": "000000", "td": "4.25"}
+    line = st.arm_command(1, spool)
+    assert "TD=4.2" in line or "TD=4.3" in line, line
+    ch, d = printer_spool(st.arm_command(1, {"type": "PLA", "td": 3.6}))
+    assert d["td"] == 3.6, d
+    assert st.spool_from_tag(d)["td"] == 3.6                     # a rewrite keeps it
+    assert "TD=" not in st.arm_command(1, {"type": "PLA"})
+    assert st.clean_spool({"name": "A", "type": "PLA", "td": "5"})["td"] == 5
+    assert st.clean_spool({"name": "A", "type": "PLA"})["td"] == 0
+    assert st._to_write({"type": "PLA", "td": 2.4})["td"] == 2.4  # Smart tag writes it too
+    try:
+        st.arm_command(1, {"type": "PLA", "td": 500})
+        raise AssertionError("took 500 mm as a TD")
+    except ValueError:
+        pass
+
+
 def test_overwrite_and_bad_input():
     assert "OVERWRITE=1" in st.arm_command(1, {"type": "PLA"}, overwrite=True)
     assert "OVERWRITE" not in st.arm_command(1, {"type": "PLA"})

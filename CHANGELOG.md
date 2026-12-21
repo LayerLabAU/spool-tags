@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0
+
+- HueForge TD: a saved spool can carry its TD (transmission distance, in mm) under More. It is
+  written onto the tag and, with Spoolman on, kept on the filament as a "TD (HueForge)" field.
+  Needs Spool Tags Writer 1.0.7 or later on the printer; an older one writes the tag without it.
+
 ## 1.0.0 - first release
 
 - A Spool Tags tab in OrcaSlicer's top bar showing the U1's four heads and the tag on each spool.

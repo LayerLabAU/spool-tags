@@ -6,7 +6,7 @@
 # [tool.orcaslicer.plugin]
 # name = "Spool Tags"
 # description = "Spool Tags for Snapmaker U1 (unofficial). Read and write NFC spool tags with the U1's own reader: pick one of your OrcaSlicer filament presets, load the spool, and the tag is written as soon as the reader sees it. Can also add each tagged spool to your Spoolman or SimplyPrint (off until you switch it on). Needs, on the printer, Bespok3d's "All the Tags" collection, then the Spool Tags Writer plugin, both installed with Bespok3d. Tags: tested only with NFC NTAG215 stickers, 25 mm (https://link.amazon/B0g6Gnuwk). Not tested with other tags yet; other NTAG215/216 tags should work (NTAG213 is too small), and it will most likely work with the tags the Bespok3d RFID plugins read."
-# version = "1.0.0"
+# version = "1.1.0"
 # author = "LayerLab"
 # homepage = "https://layerlab.store"
 # ///
@@ -177,6 +177,15 @@ def to_money(value):
     return v if 0 < v < 100000 else 0
 
 
+def to_td(value):
+    """A HueForge TD (transmission distance) in mm, to one decimal: 0.1-100, else 0 (none)."""
+    try:
+        v = round(_number(value), 1)
+    except (TypeError, ValueError):
+        return 0
+    return (int(v) if v == int(v) else v) if 0.1 <= v <= 100 else 0
+
+
 def _gvalue(value, upper=False):
     """A value safe inside a Klipper command: no comment or quote characters, quoted for spaces."""
     v = re.sub(r"[;#*\"'\\\r\n]", "", str(value or "")).strip()
@@ -218,6 +227,11 @@ def arm_command(head, spool, overwrite=False, seconds=180):
         if not cost:
             raise ValueError("spool cost must be a price, like 24.99")
         parts.append("COST=%s" % ("%.2f" % cost).rstrip("0").rstrip("."))
+    td = spool.get("td")
+    if td not in (None, "", 0):
+        if not to_td(td):
+            raise ValueError("TD must be a HueForge TD in mm, 0.1-100, like 4.2")
+        parts.append("TD=%s" % to_td(td))
     if overwrite:
         parts.append("OVERWRITE=1")
     parts.append("SECONDS=%d" % seconds)
@@ -256,7 +270,8 @@ def clean_spool(d):
     return {"name": name, "brand": str(d.get("brand") or "").strip()[:30], "type": ftype,
             "subtype": str(d.get("subtype") or "").strip()[:20], "colour": clean_colour(d.get("colour")) or "FFFFFF",
             "temp": to_int(d.get("temp")), "bed": to_int(d.get("bed")),
-            "cost_kg": to_money(d.get("cost_kg")), "empty_g": max(0, min(2000, to_int(d.get("empty_g"))))}
+            "cost_kg": to_money(d.get("cost_kg")), "empty_g": max(0, min(2000, to_int(d.get("empty_g")))),
+            "td": to_td(d.get("td"))}
 
 
 # ---- what an empty spool weighs: remembered from your own saves, else SpoolmanDB ---------------
@@ -554,7 +569,8 @@ def spool_from_tag(d):
     brand = (d.get("brand") or "").strip()
     return {"type": d.get("type") or "", "brand": "" if brand.lower() == "generic" else brand,
             "subtype": d.get("subtype") or "", "colour": d.get("color_hex") or "", "temp": to_int(d.get("min_temp")),
-            "bed": to_int(d.get("bed_min_temp")), "weight": to_int(d.get("weight")), "cost": d.get("cost") or 0}
+            "bed": to_int(d.get("bed_min_temp")), "weight": to_int(d.get("weight")), "cost": d.get("cost") or 0,
+            "td": to_td(d.get("td"))}
 
 
 def busy(view):
@@ -775,6 +791,16 @@ def card_uids_extra(sp, add=None, drop=None):
     return extra
 
 
+TD_FIELD = "td"     # a filament extra field: HueForge transmission distance, mm
+
+
+def _ensure_td_field(web):
+    fields = web.req("GET", "/api/v1/field/filament") or []
+    if not any(f.get("key") == TD_FIELD for f in fields):
+        web.req("POST", "/api/v1/field/filament/" + TD_FIELD,
+                {"name": "TD (HueForge)", "field_type": "float", "unit": "mm"})
+
+
 def _ensure_card_uids(web):
     fields = web.req("GET", "/api/v1/field/spool") or []
     if not any(f.get("key") == CARD_UIDS for f in fields):
@@ -816,6 +842,9 @@ def spoolman_send(web, spool, uid, location="", empty_g=0, size=0):
     weight = to_int(spool.get("weight")) or None        # the filament on the spool now
     size = max(to_int(size), weight or 0) or None         # what a full one holds (a part-used spool is less)
     cost = to_money(spool.get("cost")) or None
+    td = to_td(spool.get("td"))
+    if td:
+        _ensure_td_field(web)
     fil = next((f for f in web.req("GET", "/api/v1/filament" + _q({"vendor.id": vendor["id"]})) or []
                 if (f.get("material") or "").upper() == material and (f.get("name") or "") == name
                 and (f.get("color_hex") or "").upper()[:6] == colour), None)
@@ -832,6 +861,8 @@ def spoolman_send(web, spool, uid, location="", empty_g=0, size=0):
             body["settings_extruder_temp"] = to_int(spool.get("min_temp"))
         if to_int(spool.get("bed_min_temp")):
             body["settings_bed_temp"] = to_int(spool.get("bed_min_temp"))
+        if td:
+            body["extra"] = {TD_FIELD: json.dumps(td)}
         fil = web.req("POST", "/api/v1/filament", body)
     elif cost and (fil.get("price") != cost or (size and fil.get("weight") != size)):
         # the filament keeps the price of the first spool made from it (a 510 g test left 15.29 on
@@ -840,6 +871,9 @@ def spoolman_send(web, spool, uid, location="", empty_g=0, size=0):
         if size:
             upd["weight"] = size
         fil = web.req("PATCH", "/api/v1/filament/%d" % fil["id"], upd) or fil
+    if td and (fil.get("extra") or {}).get(TD_FIELD) != json.dumps(td):
+        fil = web.req("PATCH", "/api/v1/filament/%d" % fil["id"],
+                      {"extra": dict(fil.get("extra") or {}, **{TD_FIELD: json.dumps(td)})}) or fil
     notes = []
     keep = None      # the printer may have added this spool from the tag already: then it's that one
     for old in web.req("GET", "/api/v1/spool" + _q({"allow_archived": "false"})) or []:
@@ -1481,7 +1515,7 @@ def _to_write(base, colour=None, name=""):
     return {"brand": base.get("brand") or "", "type": str(base.get("type") or "").upper(),
             "subtype": base.get("subtype") or "", "colour": colour, "temp": to_int(base.get("temp")),
             "bed": to_int(base.get("bed")), "weight": 1000, "size": 1000, "empty_g": to_int(base.get("empty_g")),
-            "cost": cost_kg, "preset": name}
+            "cost": cost_kg, "td": to_td(base.get("td")), "preset": name}
 
 
 SMART_RULES = ("printer", "project", "last")   # in the order they're tried
@@ -2295,13 +2329,14 @@ PAGE = r"""<!doctype html>
       <select id="dbpick" title="Pick a different SpoolmanDB filament"></select>
       <button type="button" id="dbno" class="dbno" title="Empty what SpoolmanDB filled in, and stop filling from it">Don't use</button></div>
   </div>
-  <details><summary>More: finish, temperatures, price</summary>
+  <details><summary>More: finish, temperatures, price, TD</summary>
     <div class="fields" style="margin-top:10px">
       <label>Finish (sub-type)<input id="subtype" type="text" placeholder="e.g. Silk, Matte"></label>
       <label>Name on the card<input id="name" type="text" placeholder="automatic"></label>
       <label>Nozzle &deg;C<input id="temp" type="number" min="150" max="350" placeholder="from material"></label>
       <label>Bed &deg;C<input id="bed" type="number" min="0" max="120" placeholder="from material"></label>
       <label>Price per kg<input id="costkg" type="number" min="0" step="0.01" placeholder="optional"></label>
+      <label>TD (HueForge)<input id="td" type="number" min="0.1" max="100" step="0.1" placeholder="optional, e.g. 4.2"></label>
       <label>Empty spool weight (g)<input id="emptyg" type="number" min="0" max="2000" placeholder="e.g. 200 - for weighing"><small id="emptyhow" class="muted"></small></label>
     </div>
   </details>
@@ -2710,7 +2745,7 @@ $("write").onclick = () => {
     const a = assigned[h], sp = spoolByName(a.name);
     return sp && { head: h, overwrite: false, spool: { brand: sp.brand, type: sp.type, subtype: sp.subtype,
       colour: sp.colour, temp: sp.temp, bed: sp.bed, weight: a.weight, size: sizeOf(a), empty_g: sp.empty_g || 0,
-      cost: sp.cost_kg ? Math.round(sp.cost_kg * sizeOf(a) / 10) / 100 : 0, preset: sp.name } };
+      cost: sp.cost_kg ? Math.round(sp.cost_kg * sizeOf(a) / 10) / 100 : 0, td: sp.td || 0, preset: sp.name } };
   }).filter(Boolean);
   if (!jobs.length) return;
   loadedAtWrite = new Set(jobs.map((j) => j.head).filter((h) => isLoaded(view && view.heads && view.heads[h - 1])));
@@ -2764,7 +2799,8 @@ function edPreview() {
 function edValues() {
   return { name: $("name").value.trim(), brand: $("brand").value.trim(), type: $("type").value.trim().toUpperCase(),
            subtype: $("subtype").value.trim(), colour: edColour, temp: +$("temp").value || 0, bed: +$("bed").value || 0,
-           cost_kg: +$("costkg").value || 0, empty_g: Math.round(+$("emptyg").value) || 0 };
+           cost_kg: +$("costkg").value || 0, empty_g: Math.round(+$("emptyg").value) || 0,
+           td: Math.round(+$("td").value * 10) / 10 || 0 };
 }
 $("colours").innerHTML = SWATCHES.map((c) => '<button data-c="' + c + '" style="background:#' + c + '" title="#' + c + '"></button>').join("") +
   '<input type="color" id="pickc" title="Any colour">' +
@@ -2858,7 +2894,7 @@ function openEditor(s) {
   $("eddel").style.visibility = s ? "visible" : "hidden";
   const v = s || { brand: "", type: "", subtype: "", colour: "FFFFFF", temp: 0, bed: 0, cost_kg: 0, name: "" };
   $("brand").value = v.brand; $("type").value = v.type; $("subtype").value = v.subtype; $("name").value = s ? s.name : "";
-  $("temp").value = v.temp || ""; $("bed").value = v.bed || ""; $("costkg").value = v.cost_kg || ""; $("emptyg").value = v.empty_g || "";
+  $("temp").value = v.temp || ""; $("bed").value = v.bed || ""; $("costkg").value = v.cost_kg || ""; $("emptyg").value = v.empty_g || ""; $("td").value = v.td || "";
   edColour = (v.colour || "FFFFFF").toUpperCase(); $("pickc").value = "#" + edColour.toLowerCase();
   AUTO.forEach((k) => delete $(k).dataset.auto); $("emptyhow").textContent = ""; $("dbline").hidden = true; lastLookup = null; lastColourAsked = null; dbOff = false;
   $("search").value = ""; $("hits").hidden = true; $("ed").hidden = false; edPreview();

@@ -21,6 +21,7 @@ class Fake:
 
     def __init__(self):
         self.vendors, self.filaments, self.spools, self.fields = [], [], [], []
+        self.fil_fields = []
         self.sp, self.sp_keys, self.calls = {}, [], []
         self.down = False
         self.link_works = True
@@ -48,6 +49,12 @@ class Fake:
             return 200, {"version": "0.27.1"}
         if path == "/api/v1/field/spool":
             return 200, self.fields
+        if path == "/api/v1/field/filament":
+            return 200, self.fil_fields
+        if path.startswith("/api/v1/field/filament/") and method == "POST":
+            assert body["field_type"] == "float"
+            self.fil_fields.append(dict(body, key=path.rsplit("/", 1)[1]))
+            return 200, self.fil_fields
         if path.startswith("/api/v1/field/spool/") and method == "POST":
             self.fields.append(dict(body, key=path.rsplit("/", 1)[1]))
             return 200, self.fields
@@ -661,6 +668,19 @@ def test_wrong_spool_never_deletes_a_spool_that_has_been_printed_from():
     FAKE.spools[0]["first_used"] = "2026-12-10T04:00:00Z"
     ok, said = st.remove_one(p, "spoolman", "04CCCC")
     assert ok and "printed from" in said and not FAKE.spools[0].get("deleted"), said
+
+def test_spoolman_keeps_the_hueforge_td_on_the_filament():
+    reset()
+    st.spoolman_send(st.Web(BASE), dict(TAG, td=4.2), "AA01", "Main head 1")
+    assert [f["key"] for f in FAKE.fil_fields] == ["td"]
+    assert json.loads(FAKE.filaments[0]["extra"]["td"]) == 4.2
+    st.spoolman_send(st.Web(BASE), dict(TAG, td=3.8), "AA02", "Main head 2")   # same filament, measured again
+    assert len(FAKE.filaments) == 1 and json.loads(FAKE.filaments[0]["extra"]["td"]) == 3.8
+    assert len(FAKE.fil_fields) == 1                                            # the field is made once
+    reset()
+    st.spoolman_send(st.Web(BASE), TAG, "AA03", "Main head 1")                  # no TD: nothing added
+    assert FAKE.fil_fields == [] and "extra" not in FAKE.filaments[0]
+
 
 if __name__ == "__main__":
     n = 0
