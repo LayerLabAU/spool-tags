@@ -1612,7 +1612,7 @@ def add_guesses(view, slots, last, spools, filaments, smart=None):
                                      (last or {}).get(str(h["head"])), spools, filaments, smart["rules"])
 
 
-# ---- Use these spools in the project: each head's spool -> a filament preset in that slot -----------
+# ---- Sync to project: each head's spool -> a filament preset in that slot -----------
 def spool_kind_key(h):
     """The kind of spool a chosen preset is remembered for: brand, material and finish (any colour)."""
     norm = lambda x: re.sub(r"\s+", " ", str(x or "").strip().lower())
@@ -1647,8 +1647,9 @@ def match_presets(h, filaments, current="", remembered=""):
         return {"options": options, "pick": "", "why": "no preset matches this brand and finish - pick one"}
     if good[0] == current:
         return {"options": options, "pick": current, "why": "already in this slot"}
-    return {"options": options, "pick": good[0],
-            "why": "%d presets fit - check it's the right one" % len(good) if len(good) > 1 else "matches the spool"}
+    if len(good) > 1:                           # his "Main" and "Blind stopper" both fit: asked once, then remembered
+        return {"options": options, "pick": "", "why": "%d presets fit - pick one, and it's remembered" % len(good)}
+    return {"options": options, "pick": good[0], "why": "matches the spool"}
 
 
 def project_rows(view, slots, filaments, chosen):
@@ -1665,7 +1666,7 @@ def project_rows(view, slots, filaments, chosen):
                              why="your project has no filament %d - add it in OrcaSlicer first" % h["head"]))
             continue
         now = slots[i].get("preset") or ""
-        rows.append(dict(row, slot=True, now=now, **match_presets(h, filaments, now, chosen.get(spool_kind_key(h)) or "")))
+        rows.append(dict(row, slot=True, now=now, slot_colour=slots[i].get("colour") or "", **match_presets(h, filaments, now, chosen.get(spool_kind_key(h)) or "")))
     return rows
 
 
@@ -1843,22 +1844,17 @@ class SpoolTagsWindow:
             log("couldn't read the project's filaments again (%s)" % e)
         return self.filaments
 
-    def project_plan(self):
-        """What "Use these spools in my project" would do, for the page to show first."""
-        self.fresh_filaments()
-        view = self.read()
-        if not view.get("error"):
-            view["project"] = {"rows": project_rows(view, self.slots, self.filaments, self.prefs.get("preset_for") or {})}
-        return view
-
-    def project_use(self, picks):
-        """Put the chosen preset in each head's slot, then read the project back to see that it took."""
+    def project_use(self, picks=None):
+        """Put a preset in the project slot of each head, then read the project back to see that it
+        took. picks {head: preset} are his choices; without them, every head with a sure match."""
         self.fresh_filaments()
         view = self.read()
         if view.get("error"):
             return view
         rows = {r["head"]: r for r in project_rows(view, self.slots, self.filaments, self.prefs.get("preset_for") or {})}
         heads = {h["head"]: h for h in view["heads"]}
+        if picks is None:
+            picks = {h: r["pick"] for h, r in rows.items() if r["pick"]}
         done, wanted = {}, {to_int(k): str(v) for k, v in picks.items()}
         for head, name in sorted(wanted.items()):
             r = rows.get(head)
@@ -1886,8 +1882,8 @@ class SpoolTagsWindow:
         return view
 
     def answer(self, msg):
-        if msg.get("project_plan"):
-            return self.project_plan()
+        if msg.get("project_sync"):
+            return self.project_use()
         if isinstance(msg.get("project_use"), dict):
             return self.project_use(msg["project_use"])
         if msg.get("lookup"):
@@ -2281,7 +2277,11 @@ PAGE = r"""<!doctype html>
   #st[hidden] { display: none; }
   #proj { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; z-index: 9; }
   #proj[hidden] { display: none; }
-  .hlinks { display: flex; gap: 14px; }
+  #projbtn { align-self: flex-start; height: 40px; padding: 0 18px; margin-top: 10px; border-radius: 10px; border: 1px solid var(--on);
+             background: transparent; color: var(--on); font-weight: 800; }
+  #projbtn:hover { background: var(--card2); }
+  #projcol { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--orca-border); border-radius: 10px; font-size: 13px; line-height: 1.5; }
+  #projcol[hidden] { display: none; }
   .prow { display: flex; gap: 12px; align-items: flex-start; padding: 12px 0; border-bottom: 1px solid var(--orca-border); }
   .prow .dot { flex: none; width: 34px; height: 34px; border-radius: 50%; border: 2px solid rgba(128,128,128,.5);
                display: flex; align-items: center; justify-content: center; font-weight: 800; }
@@ -2397,9 +2397,9 @@ PAGE = r"""<!doctype html>
 </div>
 <div id="err"></div>
 <main>
-  <div class="h2row"><h2>1 &middot; Tap the heads to tag</h2><span class="hlinks"><button class="link" id="projbtn" title="Set your OrcaSlicer project's filaments to match the spools on the heads">Use these spools in my project</button>
-    <button class="link" id="allheads">Select all</button></span></div>
+  <div class="h2row"><h2>1 &middot; Tap the heads to tag</h2><button class="link" id="allheads">Select all</button></div>
   <div id="heads"></div>
+  <button id="projbtn" title="Set your OrcaSlicer project's filaments to the spools on the heads">&#128260; Sync to project</button>
   <div class="h2row"><h2>2 &middot; Tap the spool that goes on them <span class="drag-hint">&middot; drag one to move it</span></h2>
     <button class="link" id="holders" title="Holders that keep the tag right where the U1's reader sees it">&#127991; Get tag holders</button></div>
   <div id="spools"></div>
@@ -2462,11 +2462,10 @@ PAGE = r"""<!doctype html>
 </div></div>
 
 <div id="proj" hidden><div class="sheet">
-  <h3>Use these spools in my project</h3>
-  <div class="muted" style="font-size:13px;line-height:1.45">Puts a filament preset in the project slot of each loaded head: head 1 is filament 1, and so on.
-    Spool Tags remembers your choice for each kind of spool. The project's colours stay as they are.</div>
+  <h3 id="projtitle">Sync to project</h3>
   <div id="projrows"></div>
-  <div class="acts"><span class="said" id="projsaid"></span><span class="grow"></span><button class="plain" id="projcancel">Cancel</button><button class="save" id="projgo">Use these</button></div>
+  <div id="projcol" hidden></div>
+  <div class="acts"><span class="grow"></span><button class="save" id="projclose">Done</button></div>
 </div></div>
 
 <div id="ed" hidden><div class="sheet">
@@ -3357,35 +3356,32 @@ $("stcancel").onclick = () => { $("st").hidden = true; };
 $("st").onclick = (e) => { if (e.target === $("st") && downOn === $("st")) $("st").hidden = true; };
 drawSendBtn();
 
-// --- Use these spools in my project: a preset for each loaded head's slot, shown first, then set
+// --- Sync to project: one click sets every head it's sure of; a list to pick from for the rest
 let projAsked = 0;
-function askProject(m) { projAsked = n + 1; ask(m); $("projgo").disabled = true; }
-function projGo() { $("projgo").disabled = !!projAsked || ![...$("projrows").querySelectorAll("select")].some((s) => s.value); }
+function askProject(m) { projAsked = n + 1; ask(m); $("projrows").querySelectorAll("select").forEach((s) => { s.disabled = true; }); }
 function drawProject(p, error) {
-  const rows = (p && p.rows) || [], done = (p && p.done) || null;
+  const rows = (p && p.rows) || [], done = (p && p.done) || {};
+  const isSet = (r) => !!r.pick && r.pick === r.now;
   $("projrows").innerHTML = rows.map((r) => {
-    const d = done && done[r.head], cls = d ? (d[0] ? "ok" : "bad") : "";
+    const failed = done[r.head] && !done[r.head][0], ok = !failed && isSet(r);
     return '<div class="prow"><div class="dot" style="background:#' + (r.colour || "888888") + ';color:' + ink(r.colour || "888888") + '">' + r.head + '</div><div><b>' + esc(r.spool) + '</b>' +
-      (r.options.length ? '<select data-h="' + r.head + '"><option value="">Leave as it is' + (r.now ? " (" + esc(r.now) + ")" : "") + '</option>' +
-        r.options.map((o) => '<option value="' + esc(o) + '"' + (o === r.pick ? " selected" : "") + '>' + esc(o) + '</option>').join("") + '</select>' : "") +
-      '<small class="' + cls + '">' + esc(d ? (d[0] ? "✓ " : "") + d[1] : r.why) + '</small></div></div>';
+      (r.options.length ? '<select data-h="' + r.head + '">' + (ok ? "" : '<option value="">Pick your preset... (now ' + esc(r.now || "none") + ')</option>') +
+        r.options.map((o) => '<option value="' + esc(o) + '"' + (ok && o === r.now ? " selected" : "") + '>' + esc(o) + '</option>').join("") + '</select>' : "") +
+      '<small class="' + (failed ? "bad" : ok ? "ok" : "") + '">' + esc(failed ? done[r.head][1] : ok ? "✓ In your project" : r.why) + '</small></div></div>';
   }).join("") || '<div class="muted" style="padding:14px 0">' + esc(error || "Nothing is loaded on this printer.") + '</div>';
-  const bad = done ? Object.values(done).filter((d) => !d[0]).length : 0;
-  $("projsaid").textContent = done ? (bad ? bad + " not set" : "Done") : "";
-  $("projsaid").className = "said " + (done ? (bad ? "bad" : "ok") : "");
-  $("projcancel").textContent = done ? "Close" : "Cancel";
-  $("projrows").querySelectorAll("select").forEach((s) => { s.onchange = projGo; });
-  projGo();
+  $("projtitle").textContent = !rows.length ? "Sync to project" : rows.every(isSet) ? "Synced to your project" : "Synced - some need you";
+  const off = rows.filter((r) => r.slot && r.colour && r.slot_colour !== r.colour).map((r) => r.head);
+  $("projcol").hidden = !off.length;
+  $("projcol").innerHTML = off.length ? "<b>Colours:</b> filament " + off.join(", ") + (off.length > 1 ? " don't" : " doesn't") + " match yet, and OrcaSlicer doesn't let add-ons change them. " +
+    "Press OrcaSlicer's own sync button beside its filament list. Once, first: in Preferences, set <b>Filament sync mode</b> to <b>Color only</b>, so it keeps these presets." : "";
+  $("projrows").querySelectorAll("select").forEach((s) => {
+    s.onchange = () => { if (s.value) askProject({ project_use: { [s.dataset.h]: s.value } }); };
+  });
 }
 $("projbtn").onclick = () => {
-  drawProject(null, "Reading the heads and your presets..."); $("proj").hidden = false; askProject({ project_plan: true });
+  drawProject(null, "Syncing..."); $("proj").hidden = false; askProject({ project_sync: true });
 };
-$("projgo").onclick = () => {
-  const picks = {};
-  $("projrows").querySelectorAll("select").forEach((s) => { if (s.value) picks[s.dataset.h] = s.value; });
-  $("projsaid").textContent = "Setting..."; $("projsaid").className = "said"; askProject({ project_use: picks });
-};
-$("projcancel").onclick = () => { $("proj").hidden = true; };
+$("projclose").onclick = () => { $("proj").hidden = true; };
 $("proj").onclick = (e) => { if (e.target === $("proj") && downOn === $("proj")) $("proj").hidden = true; };
 $("logclear").onclick = () => {
   $("log").textContent = "";

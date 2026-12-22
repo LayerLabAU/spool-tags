@@ -310,7 +310,7 @@ def test_a_spool_is_matched_to_your_filament_preset():
     m = lambda brand, ftype, sub="", now="", chosen="": st.match_presets(
         {"brand": brand, "type": ftype, "subtype": sub}, MY_PRESETS, now, chosen)
     r = m("SUNLU", "PETG")
-    assert r["pick"] == "SUNLU PETG - BLIND STOPPER" and "2 presets fit" in r["why"], r
+    assert r["pick"] == "" and "2 presets fit" in r["why"], r                                 # it asks, it never guesses
     assert r["options"] == ["SUNLU PETG - BLIND STOPPER", "SUNLU PETG - Main", "Generic PETG"], r   # never another material
     assert m("SUNLU", "PETG", now="SUNLU PETG - Main")["pick"] == "SUNLU PETG - Main"         # one that fits is left alone
     assert m("SUNLU", "PETG", chosen="SUNLU PETG - Main")["pick"] == "SUNLU PETG - Main"      # the one chosen last time
@@ -345,13 +345,18 @@ def test_use_these_spools_sets_each_heads_slot_and_remembers():
             raise RuntimeError('"PLA" has unsaved changes')
         slots[slot - 1] = name
     w.set_slot = put
-    rows = {r["head"]: r for r in w.answer({"project_plan": True})["project"]["rows"]}
-    assert sorted(rows) == [1, 3, 4] and calls == [], "looking must change nothing"      # head 2 is empty
-    assert rows[3]["pick"] == "Overture Matte PLA" and rows[4]["slot"] is False           # the project has only 3
+    p = w.answer({"project_sync": True})["project"]                                       # the one click
+    rows = {r["head"]: r for r in p["rows"]}
+    assert sorted(rows) == [1, 3, 4] and calls == [(3, "Overture Matte PLA")], calls      # only the sure one; head 2 is empty
+    assert not p["done"][3][0] and rows[1]["pick"] == "" and rows[4]["slot"] is False     # the project has only 3
+    calls.clear()
     done = w.answer({"project_use": {"1": "SUNLU PETG - Main", "3": "Overture Matte PLA", "4": "Generic PETG"}})["project"]["done"]
     assert calls == [(1, "SUNLU PETG - Main"), (3, "Overture Matte PLA")], calls
     assert done[1] == [True, "set"] and not done[3][0] and "unsaved" in done[3][1] and not done[4][0], done
     assert w.prefs["preset_for"] == {"sunlu|petg|": "SUNLU PETG - Main"}                  # a failed one isn't remembered
+    slots[0] = "Generic PETG"
+    calls.clear()
+    assert w.answer({"project_sync": True})["project"]["done"][1] == [True, "set"] and slots[0] == "SUNLU PETG - Main"
     w.set_slot = lambda slot, name: None                                                  # OrcaSlicer quietly ignored it
     done = w.answer({"project_use": {"1": "Generic PETG"}})["project"]["done"]
     assert not done[1][0] and "didn't keep" in done[1][1], done
