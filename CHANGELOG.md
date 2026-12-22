@@ -6,9 +6,6 @@
   written onto the tag and, with Spoolman on, kept on the filament as a "TD (HueForge)" field. With
   SimplyPrint on, it goes at the start of the spool's note.
   Needs Spool Tags Writer 1.0.7 or later on the printer; an older one writes the tag without it.
-- Sync to project: one button puts your own filament preset in the OrcaSlicer project slot of each
-  loaded head. If several presets fit a spool it asks once and remembers. Needs OrcaSlicer 2.5.1 or
-  later. OrcaSlicer doesn't let add-ons set colours, so it tells you when they differ and how to sync them.
 - No more lag when tapping heads and spools: the window stops asking the printer while the mouse or
   keyboard is in use, and doesn't wait on a printer that is busy loading or homing.
 

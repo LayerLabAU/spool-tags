@@ -1612,76 +1612,6 @@ def add_guesses(view, slots, last, spools, filaments, smart=None):
                                      (last or {}).get(str(h["head"])), spools, filaments, smart["rules"])
 
 
-# ---- Sync to project: each head's spool -> a filament preset in that slot -----------
-def spool_kind_key(h):
-    """The kind of spool a chosen preset is remembered for: brand, material and finish (any colour)."""
-    norm = lambda x: re.sub(r"\s+", " ", str(x or "").strip().lower())
-    brand, sub = norm(h.get("brand")), norm(h.get("subtype"))
-    return "|".join(("" if brand == "generic" else brand, norm(h.get("type")), "" if sub == "basic" else sub))
-
-
-def match_presets(h, filaments, current="", remembered=""):
-    """The filament presets that could go in this head's slot, best first, and the one to suggest:
-    {"options": [names], "pick": name or "", "why": text}. Only presets of the same material are
-    offered. One is suggested only when the brand and finish fit too, or it was chosen before."""
-    ftype = str(h.get("type") or "").strip().upper()
-    sub = spool_kind_key(h).split("|")[2]
-    squash = lambda x: re.sub(r"[^a-z0-9+]", "", str(x or "").lower())
-    same = [f for f in filaments if ftype and str(f.get("type") or "").upper() == ftype]
-
-    def fits(f):
-        if not _same(f.get("brand"), h.get("brand")):
-            return False
-        return squash(sub) in squash(f.get("name")) if sub else not f.get("subtype")
-
-    def score(f):
-        return (f["name"] == remembered, fits(f), f["name"] == current, _same(f.get("brand"), h.get("brand")), bool(f.get("user")))
-    same.sort(key=score, reverse=True)          # a stable sort: otherwise in the order they came
-    options = [f["name"] for f in same]
-    if not options:
-        return {"options": [], "pick": "", "why": "no %s preset for this printer" % (ftype or "matching")}
-    if options[0] == remembered:
-        return {"options": options, "pick": remembered, "why": "what you chose last time"}
-    good = [f["name"] for f in same if fits(f)]
-    if not good:
-        return {"options": options, "pick": "", "why": "no preset matches this brand and finish - pick one"}
-    if good[0] == current:
-        return {"options": options, "pick": current, "why": "already in this slot"}
-    if len(good) > 1:                           # his "Main" and "Blind stopper" both fit: asked once, then remembered
-        return {"options": options, "pick": "", "why": "%d presets fit - pick one, and it's remembered" % len(good)}
-    return {"options": options, "pick": good[0], "why": "matches the spool"}
-
-
-def project_rows(view, slots, filaments, chosen):
-    """One row for each loaded head: what's on it, what its slot has now, and what could go there."""
-    rows = []
-    for h in view.get("heads", []):
-        if not h.get("loaded") or not h.get("type"):
-            continue
-        i = h["head"] - 1
-        row = {"head": h["head"], "colour": h.get("colour") or "",
-               "spool": " ".join(x for x in (h.get("brand") or "Generic", h.get("subtype"), h.get("type")) if x)}
-        if i >= len(slots):
-            rows.append(dict(row, slot=False, now="", options=[], pick="",
-                             why="your project has no filament %d - add it in OrcaSlicer first" % h["head"]))
-            continue
-        now = slots[i].get("preset") or ""
-        rows.append(dict(row, slot=True, now=now, slot_colour=slots[i].get("colour") or "", **match_presets(h, filaments, now, chosen.get(spool_kind_key(h)) or "")))
-    return rows
-
-
-def set_slot_preset(slot, name):
-    """Put a filament preset in one slot of the project, as picking it in OrcaSlicer's list does."""
-    editor = getattr(getattr(orca.host, "preset", None), "filament", None)
-    if not hasattr(editor, "begin_update"):
-        raise RuntimeError("this OrcaSlicer can't do it - update to 2.5.1 or later")
-    edited = orca.host.preset_bundle().filaments.get_edited_preset()
-    if edited.name != name and bool(edited.is_dirty):
-        # switching would open OrcaSlicer's own "unsaved changes" box from inside this tab
-        raise RuntimeError('"%s" has unsaved changes - save or discard them in OrcaSlicer, then try again' % edited.name)
-    editor.begin_update(slot, name)      # picks it for the slot; no setting is staged, so nothing is edited
-
-
 def orca_filaments():
     """[entry] for every visible filament preset, the project's own ones first."""
     bundle = orca.host.preset_bundle()
@@ -1760,7 +1690,6 @@ class SpoolTagsWindow:
         self._look_after = 0.0   # no looks before this: the last one got no answer
         self.load_filaments = lambda: orca_filaments()   # swapped in tests
         self.load_slots = lambda: _slots()
-        self.set_slot = lambda slot, name: set_slot_preset(slot, name)
         self.window = None
         self.printer = None
         host = prefs.get("host")
@@ -1844,48 +1773,7 @@ class SpoolTagsWindow:
             log("couldn't read the project's filaments again (%s)" % e)
         return self.filaments
 
-    def project_use(self, picks=None):
-        """Put a preset in the project slot of each head, then read the project back to see that it
-        took. picks {head: preset} are his choices; without them, every head with a sure match."""
-        self.fresh_filaments()
-        view = self.read()
-        if view.get("error"):
-            return view
-        rows = {r["head"]: r for r in project_rows(view, self.slots, self.filaments, self.prefs.get("preset_for") or {})}
-        heads = {h["head"]: h for h in view["heads"]}
-        if picks is None:
-            picks = {h: r["pick"] for h, r in rows.items() if r["pick"]}
-        done, wanted = {}, {to_int(k): str(v) for k, v in picks.items()}
-        for head, name in sorted(wanted.items()):
-            r = rows.get(head)
-            if r is None or name not in r["options"]:
-                done[head] = [False, "that head or preset has changed - try again"]
-                continue
-            try:
-                if r["now"] != name:
-                    self.set_slot(head, name)
-                    log("project: filament %d %r -> %r" % (head, r["now"], name))
-                done[head] = [True, "already set" if r["now"] == name else "set"]
-            except Exception as e:
-                log("project: filament %d -> %r failed: %s" % (head, name, e))
-                done[head] = [False, str(e)]
-        self.slots = self.load_slots()
-        now = {i + 1: s.get("preset") for i, s in enumerate(self.slots)}
-        for head in [h for h, (ok, _) in done.items() if ok]:
-            if now.get(head) != wanted[head]:
-                done[head] = [False, "OrcaSlicer didn't keep it - pick it in OrcaSlicer's own list"]
-            else:
-                self.prefs.setdefault("preset_for", {})[spool_kind_key(heads[head])] = wanted[head]
-        save_prefs(self.prefs)
-        view["project"] = {"rows": project_rows(view, self.slots, self.filaments, self.prefs.get("preset_for") or {}),
-                           "done": done}
-        return view
-
     def answer(self, msg):
-        if msg.get("project_sync"):
-            return self.project_use()
-        if isinstance(msg.get("project_use"), dict):
-            return self.project_use(msg["project_use"])
         if msg.get("lookup"):
             return dict(self.read(), lookup=self.lookup(msg["lookup"]))
         if msg.get("fresh_filaments"):
@@ -2275,22 +2163,6 @@ PAGE = r"""<!doctype html>
   #ed[hidden] { display: none; }
   #st { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; z-index: 9; }
   #st[hidden] { display: none; }
-  #proj { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; z-index: 9; }
-  #proj[hidden] { display: none; }
-  #projbtn { align-self: flex-start; height: 40px; padding: 0 18px; margin-top: 10px; border-radius: 10px; border: 1px solid var(--on);
-             background: transparent; color: var(--on); font-weight: 800; }
-  #projbtn:hover { background: var(--card2); }
-  #projcol { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--orca-border); border-radius: 10px; font-size: 13px; line-height: 1.5; }
-  #projcol[hidden] { display: none; }
-  .prow { display: flex; gap: 12px; align-items: flex-start; padding: 12px 0; border-bottom: 1px solid var(--orca-border); }
-  .prow .dot { flex: none; width: 34px; height: 34px; border-radius: 50%; border: 2px solid rgba(128,128,128,.5);
-               display: flex; align-items: center; justify-content: center; font-weight: 800; }
-  .prow > div:last-child { flex: 1; min-width: 0; }
-  .prow select { width: 100%; height: 38px; margin-top: 6px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--orca-border);
-                 background: var(--orca-bg); color: inherit; }
-  .prow option { background: var(--orca-bg); }
-  .prow small { display: block; margin-top: 4px; color: var(--orca-muted); }
-  .prow small.ok { color: var(--ok); } .prow small.bad { color: var(--bad); }
   #setup { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: flex; align-items: center; justify-content: center; z-index: 10; }
   #setup[hidden] { display: none; }
   .check { display: flex; gap: 14px; align-items: flex-start; border: 1px solid var(--orca-border); border-radius: 12px; padding: 14px; margin-top: 12px; cursor: pointer; }
@@ -2399,7 +2271,6 @@ PAGE = r"""<!doctype html>
 <main>
   <div class="h2row"><h2>1 &middot; Tap the heads to tag</h2><button class="link" id="allheads">Select all</button></div>
   <div id="heads"></div>
-  <button id="projbtn" title="Set your OrcaSlicer project's filaments to the spools on the heads">&#128260; Sync to project</button>
   <div class="h2row"><h2>2 &middot; Tap the spool that goes on them <span class="drag-hint">&middot; drag one to move it</span></h2>
     <button class="link" id="holders" title="Holders that keep the tag right where the U1's reader sees it">&#127991; Get tag holders</button></div>
   <div id="spools"></div>
@@ -2459,13 +2330,6 @@ PAGE = r"""<!doctype html>
     </div>
     <div class="trow"><button class="plain" id="sptest">Test</button><span class="said" id="spsaid"></span></div></div>
   <div class="acts"><span class="grow"></span><button class="plain" id="stcancel">Cancel</button><button class="save" id="stsave">Save</button></div>
-</div></div>
-
-<div id="proj" hidden><div class="sheet">
-  <h3 id="projtitle">Sync to project</h3>
-  <div id="projrows"></div>
-  <div id="projcol" hidden></div>
-  <div class="acts"><span class="grow"></span><button class="save" id="projclose">Done</button></div>
 </div></div>
 
 <div id="ed" hidden><div class="sheet">
@@ -3112,7 +2976,7 @@ document.addEventListener("keydown", (e) => {
 }, true);
 var why = "";
 new MutationObserver(() => { dbg("editor " + ($("ed").hidden ? "CLOSED by " + (why || "UNKNOWN") : "opened")); why = ""; }).observe($("ed"), { attributes: true, attributeFilter: ["hidden"] });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") { why = "Esc"; $("ed").hidden = true; $("st").hidden = true; $("proj").hidden = true; $("setup").hidden = true; } });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { why = "Esc"; $("ed").hidden = true; $("st").hidden = true; $("setup").hidden = true; } });
 
 // --- live feed and sounds: every change the printer reports, as it happens
 let sound = D.sound !== false, volume = (typeof D.volume === "number") ? D.volume : 100, actx = null;
@@ -3287,7 +3151,6 @@ let firstView = true;
 window.orca.onMessage((msg) => {
   waiting = false; view = msg;
   if (msg.lookup) applyLookup(msg.lookup);
-  if (projAsked && msg.reply_to === projAsked) { projAsked = 0; drawProject(msg.project, msg.error); }
   if (msg.filaments) { D.filaments = msg.filaments; if (!$("hits").hidden) $("search").oninput(); }
   if (msg.error && msg.error !== $("err").textContent) play("bad");   // a new error at the top: once
   $("err").textContent = msg.error || "";
@@ -3355,34 +3218,6 @@ $("stsave").onclick = () => { ask({ send_settings: stValues() }); $("st").hidden
 $("stcancel").onclick = () => { $("st").hidden = true; };
 $("st").onclick = (e) => { if (e.target === $("st") && downOn === $("st")) $("st").hidden = true; };
 drawSendBtn();
-
-// --- Sync to project: one click sets every head it's sure of; a list to pick from for the rest
-let projAsked = 0;
-function askProject(m) { projAsked = n + 1; ask(m); $("projrows").querySelectorAll("select").forEach((s) => { s.disabled = true; }); }
-function drawProject(p, error) {
-  const rows = (p && p.rows) || [], done = (p && p.done) || {};
-  const isSet = (r) => !!r.pick && r.pick === r.now;
-  $("projrows").innerHTML = rows.map((r) => {
-    const failed = done[r.head] && !done[r.head][0], ok = !failed && isSet(r);
-    return '<div class="prow"><div class="dot" style="background:#' + (r.colour || "888888") + ';color:' + ink(r.colour || "888888") + '">' + r.head + '</div><div><b>' + esc(r.spool) + '</b>' +
-      (r.options.length ? '<select data-h="' + r.head + '">' + (ok ? "" : '<option value="">Pick your preset... (now ' + esc(r.now || "none") + ')</option>') +
-        r.options.map((o) => '<option value="' + esc(o) + '"' + (ok && o === r.now ? " selected" : "") + '>' + esc(o) + '</option>').join("") + '</select>' : "") +
-      '<small class="' + (failed ? "bad" : ok ? "ok" : "") + '">' + esc(failed ? done[r.head][1] : ok ? "✓ In your project" : r.why) + '</small></div></div>';
-  }).join("") || '<div class="muted" style="padding:14px 0">' + esc(error || "Nothing is loaded on this printer.") + '</div>';
-  $("projtitle").textContent = !rows.length ? "Sync to project" : rows.every(isSet) ? "Synced to your project" : "Synced - some need you";
-  const off = rows.filter((r) => r.slot && r.colour && r.slot_colour !== r.colour).map((r) => r.head);
-  $("projcol").hidden = !off.length;
-  $("projcol").innerHTML = off.length ? "<b>Colours:</b> filament " + off.join(", ") + (off.length > 1 ? " don't" : " doesn't") + " match yet, and OrcaSlicer doesn't let add-ons change them. " +
-    "Press OrcaSlicer's own sync button beside its filament list. Once, first: in Preferences, set <b>Filament sync mode</b> to <b>Color only</b>, so it keeps these presets." : "";
-  $("projrows").querySelectorAll("select").forEach((s) => {
-    s.onchange = () => { if (s.value) askProject({ project_use: { [s.dataset.h]: s.value } }); };
-  });
-}
-$("projbtn").onclick = () => {
-  drawProject(null, "Syncing..."); $("proj").hidden = false; askProject({ project_sync: true });
-};
-$("projclose").onclick = () => { $("proj").hidden = true; };
-$("proj").onclick = (e) => { if (e.target === $("proj") && downOn === $("proj")) $("proj").hidden = true; };
 $("logclear").onclick = () => {
   $("log").textContent = "";
   ((view && view.heads) || []).forEach((h) => { if (h.job && !h.job.armed) dismissed[h.head] = jobKey(h.job); });
