@@ -50,6 +50,8 @@ HEADS = 4
 # Empty until the holders are tested and on sale: the "Get tag holders" links stay hidden till then.
 TAG_HOLDERS_URL = "https://layerlab.store/pages/spool-tags#u1p-holder"   # MakerWorld once it is up
 TIMEOUT_S = 4
+LOOK_TIMEOUT_S = 1     # a look at a head's tag: only this long for an answer...
+LOOK_REST_S = 15       # ...and none got, no more looks for this long
 LOG_NAME = "spool_tags.log"
 PREFS_NAME = "spool_tags.json"
 
@@ -523,7 +525,8 @@ def heads_view(status):
         out[-1]["used_tag"] = is_used_tag(out[-1]["job"])
     return {"heads": out, "plugin": rw is not None, "peek": bool((rw or {}).get("peek")),
             "looking": list((rw or {}).get("looking") or []),
-            "state": (status.get("print_stats") or {}).get("state", "")}
+            "state": (status.get("print_stats") or {}).get("state", ""),
+            "moving": (status.get("idle_timeout") or {}).get("state") == "Printing"}
 
 
 LOOK_FRESH_S = 45      # what a look found is shown for this long; each head is looked at about every 8 s
@@ -549,10 +552,11 @@ def look_command(head):
 
 def next_look(view, turn, only=None):
     """The head to look at next (1-4) and the turn after it, or (None, turn) when looking isn't
-    safe: no look-capable add-on, printing, a write or clear waiting, or a look still going.
+    safe: no look-capable add-on, printing, busy moving (loading, homing: the look would only queue
+    behind it), a write or clear waiting, or a look still going.
     only: the heads chosen on the page - looks stay on those (a tag put on one is seen in about a
     second, not up to 8); none chosen, every head in turn."""
-    if not view.get("peek") or view.get("state") in ("printing", "paused") or busy(view) or view.get("looking"):
+    if not view.get("peek") or view.get("state") in ("printing", "paused") or view.get("moving") or busy(view) or view.get("looking"):
         return None, turn
     heads = [h for h in (only if isinstance(only, list) else [])
              if isinstance(h, int) and not isinstance(h, bool) and 1 <= h <= HEADS] or list(range(1, HEADS + 1))
@@ -629,7 +633,7 @@ class Printer:
         raise RuntimeError("no answer from %s (%s)" % (self.candidates[0], "; ".join(errors)))
 
     def status(self):
-        q = "print_task_config&spool_tags_writer&rfid_rw_test&print_stats"
+        q = "print_task_config&spool_tags_writer&rfid_rw_test&print_stats&idle_timeout"
         return (self.call("/printer/objects/query?" + q) or {}).get("status") or {}
 
     def gcode(self, script):
@@ -1683,6 +1687,7 @@ class SpoolTagsWindow:
         self.slots = slots or []
         self._done_at = {}       # per printer: when each finished job was first seen (hide_gone)
         self._bridges = {}       # per printer: (when asked, bridge_states)
+        self._look_after = 0.0   # no looks before this: the last one got no answer
         self.load_filaments = lambda: orca_filaments()   # swapped in tests
         self.load_slots = lambda: _slots()
         self.window = None
@@ -1919,13 +1924,21 @@ class SpoolTagsWindow:
         """While the window is open and the printer is idle, look at one head per refresh (only the
         chosen heads, if any). A look only shows here: the printer, Spoolman and SimplyPrint never
         hear of it (rfid-rw-test 0.6.0)."""
+        if time.time() < self._look_after:
+            return
         head, self.turn = next_look(view, getattr(self, "turn", 0), only)
         if head is None:
             return
-        try:
-            self._printer().gcode(look_command(head))
+        printer = self._printer()
+        usual = getattr(printer, "timeout", TIMEOUT_S)
+        try:       # OrcaSlicer's window is frozen while this waits: a busy printer gets a second, then a rest
+            printer.timeout = LOOK_TIMEOUT_S
+            printer.gcode(look_command(head))
         except Exception as e:
+            self._look_after = time.time() + LOOK_REST_S
             log("look at head %d: %s" % (head, e))
+        finally:
+            printer.timeout = usual
 
     def on_message(self, data):
         if not isinstance(data, dict) or self.window is None:
@@ -2616,9 +2629,13 @@ function drawHeads() {
 }
 
 // --- spools: tapping one puts it on every selected head
+let spoolsKey = null;
 function drawSpools() {
   const list = D.spools || [];
   const used = new Set(Object.values(assigned).map((a) => a.name));
+  const key = JSON.stringify([list, [...used].sort()]);
+  if (key === spoolsKey) return;      // nothing changed: leave the tiles alone (a tap on a head redraws everything)
+  spoolsKey = key;
   $("spools").innerHTML = list.map((s, i) => '<div class="spool' + (used.has(s.name) ? " sel" : "") + '" data-i="' + i + '" role="button">' +
     spoolSvg(s.colour) + '<div class="brand">' + esc(label(s)) + '</div><div class="kind">' + esc(kind(s)) + '</div>' +
     '<button class="edit" data-e="' + i + '" title="Edit">&#9998;</button></div>').join("") +
@@ -3207,6 +3224,12 @@ $("logclear").onclick = () => {
   drawAll();
 };
 
+// Asking the printer holds up OrcaSlicer's whole window until it answers (about 1/4 s), so taps
+// lagged. While the mouse or keyboard is in use the asking waits: for a pause, or 8 s at most.
+let lastTouch = 0;
+["pointermove", "pointerdown", "keydown", "wheel"].forEach((k) =>
+  document.addEventListener(k, () => { lastTouch = Date.now(); }, { capture: true, passive: true }));
+function handsOn(active) { const now = Date.now(); return now - lastTouch < 1500 && now - sentAt < (active ? 1500 : 8000); }
 let tick = 0;
 setInterval(() => {
   tick++;
@@ -3214,6 +3237,7 @@ setInterval(() => {
   if (tick % 2 && !(view && view.heads && view.heads.some((h) => h.job && h.job.armed))) return;
   if (waiting && Date.now() - sentAt > 8000) waiting = false;  // an answer that never came
   const active = view && view.heads && view.heads.some((h) => h.job && h.job.armed);
+  if (handsOn(active)) return;
   if (!waiting && (active || tick % 10 === 0 || (scanning() && tick % (selected.size ? 2 : 4) === 0)) && !(view && view.permission)) ask({ refresh: true, heads: [...selected] });
 }, 500);
 drawAll();

@@ -227,7 +227,7 @@ def test_looks_go_round_the_heads_and_stop_when_not_safe():
         h, turn = st.next_look(v, turn)
         heads.append(h)
     assert heads == [1, 2, 3, 4, 1]
-    for bad in ({"state": "printing"}, {"state": "paused"}, {"peek": False}, {"looking": [2]},
+    for bad in ({"state": "printing"}, {"state": "paused"}, {"peek": False}, {"looking": [2]}, {"moving": True},
                 {"heads": [{"job": {"armed": True}}] + [{"job": None}] * 3}):
         assert st.next_look(dict(v, **bad), 7) == (None, 7), bad
 
@@ -269,6 +269,35 @@ def test_the_window_looks_on_refresh_only_when_idle():
     state["s"] = "printing"
     w.answer({"refresh": True})
     assert len(sent) == 2, sent
+
+
+def test_a_busy_printer_doesnt_freeze_the_window():
+    """OrcaSlicer's window waits for every answer: looks behind a loading printer cost 4 s in every 5 (2026-12-22)."""
+    assert st.heads_view({"idle_timeout": {"state": "Printing"}})["moving"] is True
+    assert st.heads_view({"idle_timeout": {"state": "Ready"}})["moving"] is False
+    tried = []
+
+    class Busy:
+        candidates, timeout = ["http://192.168.1.50"], 4
+
+        def gcode(self, s):
+            tried.append(self.timeout)
+            raise RuntimeError("no answer (timed out)")
+
+        def status(self):
+            return {"print_task_config": {}, "print_stats": {"state": "standby"},
+                    "rfid_rw_test": {"jobs": [None] * 4, "tags": [""] * 4, "peek": True, "looking": []}}
+    st.save_prefs = lambda p: None
+    w = st.SpoolTagsWindow([{"name": "U1", "host": "192.168.1.50"}], [], {})
+    b = Busy()
+    w._printer = lambda: b
+    for _ in range(5):
+        w.answer({"refresh": True})
+    assert tried == [st.LOOK_TIMEOUT_S] and st.LOOK_TIMEOUT_S <= 1, tried    # one short try, then a rest
+    assert b.timeout == 4                                                    # writes keep the usual wait
+    w._look_after = 0
+    w.answer({"refresh": True})
+    assert len(tried) == 2, "looks never came back"
 
 
 def test_where_is_finds_the_tag_in_spoolman_and_simplyprint():
