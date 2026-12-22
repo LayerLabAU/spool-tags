@@ -967,6 +967,9 @@ def simplyprint_body(spool, uid, ftype=None, size=0):
             "amount": 1, "total_length_type": "kg", "left_length_type": "g",
             "total_length": round(size / 1000.0, 3), "length_used": int(weight),
             "custom_note": "NFC tag %s, written by Spool Tags" % clean_uid(uid)}
+    td = to_td(spool.get("td"))
+    if td:      # SimplyPrint has no TD field, and custom fields need its Print Farm plan: so, the note
+        body["custom_note"] = "TD %s mm (HueForge). %s" % (td, body["custom_note"])
     cost = to_money(spool.get("cost"))
     if cost:
         body["cost"] = cost

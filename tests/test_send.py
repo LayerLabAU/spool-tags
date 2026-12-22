@@ -345,6 +345,14 @@ def test_simplyprint_gets_the_accounts_type_number():
             raise AssertionError(missing)
 
 
+def test_simplyprint_gets_the_hueforge_td_in_the_note():
+    reset()
+    st.simplyprint_send(st.Web(BASE, {"X-API-KEY": "secret-key"}), "777", dict(TAG, td=4.2), "04D3A1E1330289")
+    note = list(FAKE.sp.values())[0]["custom_note"]
+    assert note == "TD 4.2 mm (HueForge). NFC tag 04D3A1E1330289, written by Spool Tags", note
+    assert "TD" not in st.simplyprint_body(TAG, "04D3A1E1330289")["custom_note"]
+
+
 def test_simplyprint_refusal_says_which_field():
     reset()
     p = prefs_on(spoolman=False, simplyprint=True)

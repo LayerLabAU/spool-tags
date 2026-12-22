@@ -20,7 +20,7 @@ head, and you can have each tagged spool added to Spoolman or SimplyPrint.
   there. You choose which of those rules to use.
 - **Auto:** with Smart tag's Auto on, blank tags are written straight away, so you can put spool
   after spool on. It never touches a tag that already has a spool on it, and never while printing.
-- **HueForge TD:** give a saved spool its TD and it goes on the tag (and into Spoolman), so the
+- **HueForge TD:** give a saved spool its TD and it goes on the tag (and into Spoolman, or the note on the SimplyPrint spool), so the
   number stays with the spool.
 - **Clear a tag** back to blank, and either unlink it in Spoolman/SimplyPrint (the spool is kept)
   or, if you tagged the wrong spool, delete the spool it just made.
